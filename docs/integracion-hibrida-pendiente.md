@@ -4,7 +4,7 @@
 
 ## Estado actual comprobable
 
-- `Client.send_hybrid` solo actúa si todavía no hay sesión clásica ni de Double Ratchet. El primer paquete usa el protocolo `hybrid-v1`. Los mensajes siguientes usan las claves derivadas y el encabezado clásico de ese acuerdo. Una sesión ya abierta no se reetiqueta.
+- `Client.send_hybrid` solo abre el acuerdo si todavía no hay sesión clásica ni de Double Ratchet. El primer paquete usa el protocolo `hybrid-v1`. Los mensajes siguientes usan las claves derivadas y el encabezado de ese acuerdo, marcados como `hybrid-session-v1`. El botón sigue disponible para las dos personas. Una sesión clásica ya abierta no se convierte.
 - La semilla privada queda en el estado local cifrado del cliente. La preclave pública firmada se publica después de guardar esa semilla. El directorio sigue admitiendo una sola preclave inmutable por cuenta. Un servidor malicioso puede repetir un registro válido anterior.
 - `HybridPrekeyStore` y `HybridAcceptance` continúan aparte del estado del chat. El camino del chat no los usa como segunda transacción.
 - El almacén experimental de preclaves usa un registro inmutable por identidad y crea o relee la clave bajo `BEGIN IMMEDIATE`, evitando sobrescrituras entre instancias que utilicen esa misma base. Este mecanismo no coordina por sí solo las escrituras del archivo del chat ni impide restaurar o eliminar la base.

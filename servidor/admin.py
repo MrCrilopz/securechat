@@ -161,7 +161,9 @@ def make_admin_handler(database, password):
                 envelope = row['envelope'] if isinstance(row['envelope'], dict) else {}
                 message = envelope.get('message') if isinstance(envelope.get('message'), dict) else {}
                 protocol = message.get('protocol') if isinstance(message.get('protocol'), str) else ''
-                if not protocol:
+                if protocol in ('hybrid-v1', 'hybrid-session-v1'):
+                    protocol = 'híbrido'
+                elif not protocol:
                     protocol = 'clásico' if 'ciphertext' in message else 'sobre'
                 ciphertext = message.get('ciphertext', '')
                 listed.append({'id': row['id'], 'sender': row['sender'], 'recipient': row['recipient'],

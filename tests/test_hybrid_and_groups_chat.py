@@ -114,7 +114,20 @@ class ChatExtensionsTests(unittest.TestCase):
         self.assertEqual(self.inboxes['bobby'], [])
         self.assertEqual([row['text'] for row in self.bob.state['history']], ['inicio hibrido'])
         self.bob.send('alice', 'respuesta')
+        follow = self.sent[-1]['message']
+        self.assertEqual(follow['protocol'], 'hybrid-session-v1')
+        self.assertEqual(self.sent[-1]['header'], self.bob.state['sessions']['alice']['header'])
         self.assertEqual(self.alice.receive(), [('bobby', 'respuesta')])
+        self.alice.send_hybrid('bobby', 'sigue derivado')
+        self.assertEqual(self.sent[-1]['message']['protocol'], 'hybrid-session-v1')
+        self.assertEqual(self.bob.receive(), [('alice', 'sigue derivado')])
+        from cliente.ui import conversation_dr_mode
+        from cliente.workspace import workspace_screen
+        self.assertEqual(conversation_dr_mode(self.alice.state, 'bobby'), 'hybrid')
+        page = workspace_screen('csrf', 'alice', [{'name': 'bobby', 'online': True}], [], 'bobby', '', 'chat', [], '', dr_mode='hybrid')
+        self.assertIn('value="send_hybrid"', page)
+        self.assertNotIn('value="send"', page)
+        self.assertNotIn('Pasar a Double Ratchet', page)
 
     def test_group_hides_sender_key_and_rotates_when_a_member_leaves(self):
         group_id = self.alice.create_group('Equipo', ['bobby', 'carol'])

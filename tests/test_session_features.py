@@ -184,3 +184,45 @@ class AutoReceiveViewTest(unittest.TestCase):
         from cliente.ui import UI_SCRIPT
         self.assertIn("event.key !== 'Escape'", UI_SCRIPT)
         self.assertIn("'leave'", UI_SCRIPT)
+
+class SharedBrowserSessionTest(unittest.TestCase):
+    def test_one_cookie_jar_keeps_two_window_sessions(self):
+        import http.cookiejar, re, socket, subprocess, sys, urllib.parse, urllib.request
+        with tempfile.TemporaryDirectory() as directory:
+            def free_port():
+                with socket.socket() as sock:
+                    sock.bind(('127.0.0.1', 0)); return sock.getsockname()[1]
+            server_port, ui_port = free_port(), free_port()
+            database = os.path.join(directory, 'server.db')
+            server = subprocess.Popen([sys.executable, '-m', 'securechat.server', '--port', str(server_port), '--database', database], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            ui = None
+            try:
+                server.stdout.readline()
+                ui = subprocess.Popen([sys.executable, '-m', 'securechat.ui', '--port', str(ui_port), '--server-port', str(server_port), '--database', database, '--home', os.path.join(directory, 'clients')], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                ui.stdout.readline()
+                base = f'http://127.0.0.1:{ui_port}'
+                opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+                first = opener.open(base).read().decode()
+                csrf = re.search(r'name="csrf" value="([^"]+)"', first).group(1)
+                def post(**data):
+                    data['csrf'] = csrf
+                    request = urllib.request.Request(base + '/', data=urllib.parse.urlencode(data).encode(), headers={'Origin': base})
+                    return opener.open(request).read().decode()
+                alice = post(action='register', user='alice', password='password-demo-123')
+                alice_sid = re.search(r'name="sid" value="([^"]+)"', alice).group(1)
+                self.assertIn('<span>alice</span>', alice)
+                bobby = post(action='register', user='bobby', password='password-demo-123')
+                bobby_sid = re.search(r'name="sid" value="([^"]+)"', bobby).group(1)
+                self.assertNotEqual(alice_sid, bobby_sid)
+                self.assertIn('<span>bobby</span>', bobby)
+                fresh = opener.open(base).read().decode()
+                self.assertIn('Iniciar sesión', fresh)
+                self.assertNotIn('Cerrar sesión', fresh)
+                kept = post(action='view_chat', sid=alice_sid)
+                self.assertIn('<span>alice</span>', kept)
+                self.assertIn('<span>bobby</span>', opener.open(base + '/?sid=' + urllib.parse.quote(bobby_sid)).read().decode())
+                self.assertIn('ya tiene una sesión activa', post(action='login', user='alice', password='password-demo-123'))
+            finally:
+                for process in (ui, server):
+                    if process:
+                        process.terminate(); process.wait(timeout=5); process.stdout.close(); process.stderr.close()

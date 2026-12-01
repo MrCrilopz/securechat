@@ -13,7 +13,7 @@ import time
 import urllib.error
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from cliente.workspace import login_screen, workspace_screen
 from securechat.presentation import describe_attack, render_result
@@ -63,6 +63,19 @@ class SecurityAlerts:
 
 
 UI_SCRIPT = """'use strict';
+const pageSid = document.querySelector('meta[name="sid"]')?.content || '';
+const sessionEnd = Boolean(document.querySelector('meta[name="session-end"]'));
+if (sessionEnd) sessionStorage.removeItem('chat-sid');
+else if (/^[A-Za-z0-9_-]{32,128}$/.test(pageSid)) sessionStorage.setItem('chat-sid', pageSid);
+const storedSid = sessionEnd ? '' : (sessionStorage.getItem('chat-sid') || '');
+const urlSid = new URLSearchParams(location.search).get('sid') || '';
+if (!sessionEnd && storedSid && !pageSid && urlSid !== storedSid) {
+  location.replace('/?sid=' + encodeURIComponent(storedSid));
+} else if (!sessionEnd && !pageSid && urlSid && urlSid === storedSid) {
+  sessionStorage.removeItem('chat-sid');
+} else if (pageSid && pageSid !== urlSid) {
+  history.replaceState(null, '', '/?sid=' + encodeURIComponent(pageSid));
+}
 const attachmentForm = document.getElementById('attachment-form');
 if (attachmentForm) attachmentForm.addEventListener('submit', event => {
   if (attachmentForm.dataset.ready === 'true') return;
@@ -103,9 +116,10 @@ if (copyFingerprint) copyFingerprint.addEventListener('click', async () => {
 if (document.querySelector('meta[name="heartbeat"]')) {
   const timer = setInterval(() => {
     const csrf = document.querySelector('input[name="csrf"]')?.value;
-    if (csrf) fetch('/', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({csrf, action:'heartbeat'})}).then(r => r.json()).then(data => {
+    if (csrf) fetch('/', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({csrf, action:'heartbeat', sid: storedSid})}).then(r => r.json()).then(data => {
       if (data.relogin) {
         clearInterval(timer);
+        sessionStorage.removeItem('chat-sid');
         const box = document.getElementById('automatic-alert');
         if (box) {
           box.textContent = data.alert;
@@ -133,7 +147,7 @@ if (document.querySelector('meta[name="heartbeat"]')) {
             if (row.kind === 'attachment-v1') {
               const label = document.createElement('span'); label.textContent = 'Archivo: ' + row.name; bubble.append(label);
               const form = document.createElement('form'); form.method = 'post';
-              for (const [name, value] of [['csrf', csrf], ['action', 'save_attachment'], ['attachment_index', String(row.index)]]) {
+              for (const [name, value] of [['csrf', csrf], ['sid', storedSid], ['action', 'save_attachment'], ['attachment_index', String(row.index)]]) {
                 const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input);
               }
               const button = document.createElement('button'); button.className = 'secondary'; button.type = 'submit'; button.textContent = 'Guardar archivo'; form.append(button); bubble.append(form);
@@ -240,7 +254,7 @@ document.addEventListener('keydown', event => {
   event.preventDefault();
   const form = document.createElement('form');
   form.method = 'post';
-  for (const [name, value] of [['csrf', csrf], ['action', 'leave']]) {
+  for (const [name, value] of [['csrf', csrf], ['sid', storedSid], ['action', 'leave']]) {
     const input = document.createElement('input');
     input.type = 'hidden';
     input.name = name;
@@ -346,7 +360,10 @@ def conversation_dr_mode(state, peer):
     if not peer:
         return 'off'
     record = state.get('dr_sessions', {}).get(peer)
-    classic = peer in state.get('sessions', {})
+    session = (state.get('sessions') or {}).get(peer) or {}
+    classic = peer in (state.get('sessions') or {})
+    if isinstance(session, dict) and session.get('hybrid_digest') and not (record and record.get('local_opt_in')):
+        return 'hybrid'
     if record and (not classic or record.get('local_opt_in')):
         return 'active'
     if classic:
@@ -427,25 +444,33 @@ def main():
             self.wfile.write(data)
         def valid_host(self):
             return self.headers.get('Host') == expected_host
-        def session_id(self):
+        def cookie_sid(self):
             try:
                 jar = SimpleCookie(self.headers.get('Cookie', ''))
                 return jar['session'].value if 'session' in jar else ''
             except Exception:
                 return ''
-        def active(self):
-            sid = self.session_id()
+        def query_sid(self):
+            values = parse_qs(urlsplit(self.path).query).get('sid') or []
+            return values[0] if values else ''
+        def lookup(self, sid):
+            if not isinstance(sid, str) or not 32 <= len(sid) <= 128 or any(not (ch.isalnum() or ch in '_-') for ch in sid):
+                return None
             item = sessions.get(sid)
             if item and item['expires'] > time.time():
                 return item
             sessions.pop(sid, None)
             return None
         def invalidate_session(self, item):
-            sessions.pop(self.session_id(), None)
+            sessions.pop(item.get('sid', ''), None)
             try:
                 item['gateway'].logout()
             except Exception:
                 pass
+        def clear_cookie(self, sid):
+            if self.cookie_sid() == sid:
+                return 'session=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/'
+            return None
         def show(self, item, message='', cookie=None, safety=''):
             gateway, user, state = item['gateway'], item['user'], item['state']
             try:
@@ -480,20 +505,22 @@ def main():
                 unread = gateway.pending_counts()
             except urllib.error.URLError:
                 unread = {}
-            page = workspace_screen(token, user, contacts, visible_history(state['history'], attachments), peer, message, item['tab'], [], safety, alert, revision, dr_mode, unread, visible_groups(state))
+            page = workspace_screen(token, user, contacts, visible_history(state['history'], attachments), peer, message, item['tab'], [], safety, alert, revision, dr_mode, unread, visible_groups(state), sid=item.get('sid', ''))
             return self.output(200, page, cookie=cookie)
         def do_GET(self):
             if not self.valid_host():
                 return self.output(400, 'Solicitud inválida')
-            if self.path == '/ui.js':
+            path = urlsplit(self.path).path
+            if path == '/ui.js':
                 return self.output(200, UI_SCRIPT, 'application/javascript; charset=utf-8')
-            if self.path != '/':
+            if path != '/':
                 return self.output(404, 'No encontrado')
-            item = self.active()
+            item = self.lookup(self.query_sid())
             return self.show(item) if item else self.output(200, login_screen(token))
         def do_POST(self):
-            if not self.valid_host() or self.path != '/' or self.headers.get('Origin') != 'http://' + expected_host:
+            if not self.valid_host() or urlsplit(self.path).path != '/' or self.headers.get('Origin') != 'http://' + expected_host:
                 return self.output(403, 'Solicitud inválida')
+            item = None
             try:
                 size = int(self.headers.get('Content-Length', '0'))
                 if not 0 < size <= 65536:
@@ -503,7 +530,11 @@ def main():
                 if not secrets.compare_digest(fields.get('csrf', ''), token):
                     return self.output(403, 'Solicitud inválida')
                 action = fields.get('action', '')
-                item = self.active()
+                explicit = fields.get('sid', '') or self.query_sid()
+                if explicit:
+                    item = self.lookup(explicit)
+                elif action not in ('login', 'register'):
+                    item = self.lookup(self.cookie_sid())
                 def begin(user, secret):
                     username(user)
                     if any(entry['user'] == user and entry['expires'] > time.time() for entry in sessions.values()):
@@ -511,7 +542,7 @@ def main():
                     state = local_store.load(os.path.join(args.home, user + '.json'), secret)
                     gateway = HttpGateway(args.server_port); gateway.login(user, secret); gateway.heartbeat()
                     sid = secrets.token_urlsafe(32)
-                    opened = {'user': user, 'secret': secret, 'state': state, 'gateway': gateway, 'peer': '', 'tab': 'chat', 'expires': time.time() + 3600, 'security_alerts': SecurityAlerts()}
+                    opened = {'sid': sid, 'user': user, 'secret': secret, 'state': state, 'gateway': gateway, 'peer': '', 'tab': 'chat', 'expires': time.time() + 3600, 'security_alerts': SecurityAlerts()}
                     sessions[sid] = opened
                     return self.show(opened, cookie=f'session={sid}; HttpOnly; SameSite=Strict; Path=/')
                 if not item:
@@ -550,7 +581,7 @@ def main():
                         except LocalStateWriteFailed as exc:
                             self.invalidate_session(item)
                             response = json.dumps({'contacts': [], 'history': [], 'alert': user_error(exc), 'relogin': True})
-                            return self.output(200, response, 'application/json; charset=utf-8', cookie='session=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/')
+                            return self.output(200, response, 'application/json; charset=utf-8', cookie=self.clear_cookie(item.get('sid', '')))
                         except (crypto.InvalidTag, InvalidMessageNonce, UnexpectedOldMessage, AttachmentError, UnsupportedMessageFormat, ConcurrentRatchetSession, UnknownRatchetSession, RatchetAuthenticationFailed, DrReplayEvidenceFull, ContactNotVerified, ContactIdentityChanged, InvalidClassicHeader, InvalidClassicCounter, InvalidPrekeySignature, MissingGroupKey) as exc:
                             alert = user_error(exc)
                         except ValueError as exc:
@@ -570,8 +601,8 @@ def main():
                 if action == 'logout':
                     try: item['gateway'].logout()
                     except Exception: pass
-                    sessions.pop(self.session_id(), None)
-                    return self.output(200, login_screen(token, 'Sesión cerrada.'), cookie='session=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/')
+                    sessions.pop(item.get('sid', ''), None)
+                    return self.output(200, login_screen(token, 'Sesión cerrada.', ended=True), cookie=self.clear_cookie(item.get('sid', '')))
                 if action == 'dismiss_security_alert':
                     item['security_alerts'].dismiss(fields.get('alert_id', ''))
                     return self.show(item)
@@ -645,10 +676,9 @@ def main():
                         client.trust(peer, fields.get('safety', '')); result = 'Contacto verificado: ' + peer; item['tab'] = 'contacts'
                 return self.show(item, result, safety=safety)
             except Exception as exc:
-                item = self.active()
                 if item and isinstance(exc, LocalStateWriteFailed):
                     self.invalidate_session(item)
-                    return self.output(200, login_screen(token, user_error(exc)), cookie='session=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/')
+                    return self.output(200, login_screen(token, user_error(exc), ended=True), cookie=self.clear_cookie(item.get('sid', '')))
                 if item: return self.show(item, user_error(exc))
                 return self.output(400, login_screen(token, 'No se pudo completar la solicitud.'))
     server = HTTPServer(('127.0.0.1', args.port), Handler)

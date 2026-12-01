@@ -24,14 +24,14 @@ def classify(entry, recipient):
         if username(message['recipient']) != recipient: raise InvalidIncomingEnvelope('Invalid recipient')
         if protocol in ('dr-bootstrap-v1', 'double-ratchet', 'hybrid-v1'):
             return envelope, message, peer, protocol
-        if protocol not in (None, 'group-key-v1'): raise InvalidIncomingEnvelope('Unsupported protocol')
+        if protocol not in (None, 'group-key-v1', 'hybrid-session-v1'): raise InvalidIncomingEnvelope('Unsupported protocol')
         header = envelope['header']
         if type(header) is not dict or not all(type(header.get(k)) is str for k in ('ephemeral','session')):
             raise InvalidIncomingEnvelope('Invalid classic header')
         if (not all(type(message.get(k)) is str for k in ('session','ciphertext'))
                 or type(message.get('counter')) is not int or message['counter'] < 0):
             raise InvalidIncomingEnvelope('Invalid classic message')
-        return envelope, message, peer, None
+        return envelope, message, peer, protocol if protocol == 'hybrid-session-v1' else None
     except (KeyError, TypeError, ValueError) as exc:
         if isinstance(exc, InvalidIncomingEnvelope): raise
         raise InvalidIncomingEnvelope('Invalid inbound envelope') from exc

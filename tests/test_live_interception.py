@@ -115,8 +115,12 @@ class LiveDeliveryIntegrationTest(unittest.TestCase):
                     page=op.open(base).read().decode(); csrf=re.search(r'name="csrf" value="([^"]+)"',page).group(1)
                     def post(**values):
                         values['csrf']=csrf
-                        return op.open(urllib.request.Request(base+'/',data=urllib.parse.urlencode(values).encode(),headers={'Origin':base})).read().decode()
-                    post.get = lambda: op.open(base).read().decode()
+                        page = op.open(urllib.request.Request(base+'/',data=urllib.parse.urlencode(values).encode(),headers={'Origin':base})).read().decode()
+                        found = re.search(r'name="sid" value="([^"]+)"', page)
+                        if found: post.sid = found.group(1)
+                        return page
+                    post.sid = ''
+                    post.get = lambda: op.open(base + '/?sid=' + urllib.parse.quote(post.sid)).read().decode()
                     return post
                 a,b=browser(),browser()
                 for post,name in ((a,'alice'),(b,'bobby')):

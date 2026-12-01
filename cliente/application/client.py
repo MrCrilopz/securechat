@@ -197,6 +197,8 @@ class Client:
             session, header = self.crypto.initiate(self.identity, other)
             candidate['sessions'][peer] = {'state': session, 'header': header}
         session = candidate['sessions'][peer]
+        if protocol is None and session.get('hybrid_digest'):
+            protocol = 'hybrid-session-v1'
         reserve = getattr(self.gateway, 'reserve_send_counter', None)
         if reserve is not None:
             reserve(peer, session['state']['session'], session['state']['send_counter'])
@@ -240,8 +242,13 @@ class Client:
     def send_hybrid(self, peer, text):
         """Acuerdo explícito X25519 + ML-KEM-768. No sustituye una sesión ya abierta."""
         if type(text) is not str or len(text.encode('utf8')) > 65536: raise ValueError('Invalid message')
-        if peer in self.state.get('sessions', {}) or peer in self.state.get('dr_sessions', {}):
+        if peer in self.state.get('dr_sessions', {}):
             raise ValueError('Hybrid session requires a new conversation')
+        existing = self.state.get('sessions', {}).get(peer)
+        if existing:
+            if not existing.get('hybrid_digest'):
+                raise ValueError('Hybrid session requires a new conversation')
+            return self._send_message(peer, text)
         self.ensure_hybrid_prekey()
         try:
             record = self.gateway.hybrid_prekey(peer)
@@ -582,6 +589,11 @@ class Client:
                     continue
                 if item is not None: received.append(item)
                 continue
+            if protocol == 'hybrid-session-v1':
+                current = self.state.get('sessions', {}).get(peer)
+                if not current or not current.get('hybrid_digest'):
+                    invalid_authentication = True
+                    continue
             if protocol == 'group-v1':
                 deferred_group.append(entry)
                 continue
