@@ -98,7 +98,7 @@ class AdminInterceptionViewTest(unittest.TestCase):
 
 class LiveDeliveryIntegrationTest(unittest.TestCase):
     def test_connected_users_reject_modified_copy_then_receive_original(self):
-        import http.cookiejar, re, socket, subprocess, sys, urllib.parse, urllib.request
+        import http.cookiejar, json, re, socket, subprocess, sys, urllib.parse, urllib.request
         with tempfile.TemporaryDirectory() as directory:
             def free_port():
                 with socket.socket() as sock:
@@ -132,16 +132,32 @@ class LiveDeliveryIntegrationTest(unittest.TestCase):
                 b(action='select', peer='alice')
                 repo=SqliteRepository(db); repo.arm_interception('alice','bobby',time.time())
                 a(action='send',peer='bobby',message='Prueba de entrega real')
+                stored = repo.inspect_messages()[0]['envelope']
+                sent = json.loads(a(action='heartbeat'))['traffic']
+                self.assertIn({'recipient': 'bobby', 'envelope': stored}, [entry.get('body') for entry in sent if entry['request'] == 'POST /send'])
+                self.assertNotIn('Prueba de entrega real', json.dumps(sent))
                 first=b(action='heartbeat')
                 self.assertIn('mensaje alterado',first)
                 self.assertNotIn('Prueba de entrega real',first)
+                first_traffic = json.loads(first)['traffic']
+                altered_copy = [entry for entry in first_traffic if entry['request'] == 'GET /inbox?sender=alice'][-1]['response'][0]
+                self.assertNotIn('POST /ack', [entry['request'] for entry in first_traffic])
                 self.assertIn('mensaje alterado', b.get())
                 self.assertEqual(len(repo.inspect_messages()),1)
                 second=b(action='heartbeat')
                 self.assertIn('Prueba de entrega real',second)
                 self.assertIn('mensaje alterado',second)
                 self.assertEqual(len(repo.inspect_messages()),0)
-                import json
+                second_traffic = json.loads(second)['traffic']
+                original_copy = [entry for entry in second_traffic if entry['request'] == 'GET /inbox?sender=alice'][-1]['response'][0]
+                status = repo.interception_status(time.time())
+                self.assertEqual(original_copy['id'], altered_copy['id'])
+                self.assertEqual(altered_copy['envelope']['message']['ciphertext'], status['altered'])
+                self.assertEqual(original_copy['envelope']['message']['ciphertext'], status['original'])
+                self.assertEqual(original_copy['envelope'], stored)
+                self.assertIn({'id': original_copy['id']}, [entry.get('body') for entry in second_traffic if entry['request'] == 'POST /ack'])
+                self.assertNotIn('Prueba de entrega real', json.dumps(second_traffic))
+                self.assertNotIn('demo-password-123', json.dumps(second_traffic))
                 alert_id = json.loads(second)['alert_id']
                 self.assertNotIn('mensaje alterado', a.get())
                 a(action='send',peer='bobby',message='Otro mensaje')

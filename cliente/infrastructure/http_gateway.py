@@ -1,13 +1,34 @@
 """Cliente HTTP local que lleva las operaciones de la cuenta hasta el servidor."""
-import json, urllib.request, urllib.parse, urllib.error
+import json, time, urllib.request, urllib.parse, urllib.error
 from securechat.domain.errors import ReusedNonceCounter, UnknownContact
+
+# Solo rutas de mensajes: el registro nunca guarda contraseñas, tokens ni sondeos vacíos.
+TRAFFIC_PATHS = frozenset({'/send', '/inbox', '/ack', '/reserve-send-counter', '/reserve-dr-send', '/group-send', '/group-inbox', '/group-ack'})
+
 class HttpGateway:
-    def __init__(self, port): self.base = f'http://127.0.0.1:{port}'; self.token = None
+    def __init__(self, port, traffic=None): self.base = f'http://127.0.0.1:{port}'; self.token = None; self.traffic = traffic
     def request(self, path, payload=None):
         data = json.dumps(payload).encode() if payload is not None else None
         headers = {'Content-Type': 'application/json'}
         if self.token: headers['Authorization'] = 'Bearer ' + self.token
-        with urllib.request.urlopen(urllib.request.Request(self.base + path, data=data, headers=headers), timeout=10) as response: return json.load(response)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.base + path, data=data, headers=headers), timeout=10) as response:
+                raw, status = response.read(), response.status
+        except urllib.error.HTTPError as exc:
+            self.record(path, data, exc.code)
+            raise
+        self.record(path, data, status, raw)
+        return json.loads(raw)
+    def record(self, path, data, status, raw=None):
+        if self.traffic is None or urllib.parse.urlsplit(path).path not in TRAFFIC_PATHS:
+            return
+        response = json.loads(raw) if raw is not None else None
+        if response == []:
+            return
+        entry = {'time': time.strftime('%H:%M:%S'), 'request': ('POST ' if data is not None else 'GET ') + path, 'status': status}
+        if data is not None: entry['body'] = json.loads(data)
+        if raw is not None: entry['response'] = response
+        self.traffic.append(entry)
     def register(self, name, password, bundle): return self.request('/register', {'username': name, 'password': password, 'bundle': bundle})
     def login(self, name, password): self.token = self.request('/login', {'username': name, 'password': password})['token']
     def bundle(self, name):

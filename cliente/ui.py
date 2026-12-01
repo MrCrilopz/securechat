@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import urllib.error
+from collections import deque
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -540,7 +541,7 @@ def main():
                     if any(entry['user'] == user and entry['expires'] > time.time() for entry in sessions.values()):
                         return self.output(200, login_screen(token, 'Esta cuenta ya tiene una sesión activa. Ciérrala antes de volver a ingresar.'))
                     state = local_store.load(os.path.join(args.home, user + '.json'), secret)
-                    gateway = HttpGateway(args.server_port); gateway.login(user, secret); gateway.heartbeat()
+                    gateway = HttpGateway(args.server_port, traffic=deque(maxlen=20)); gateway.login(user, secret); gateway.heartbeat()
                     sid = secrets.token_urlsafe(32)
                     opened = {'sid': sid, 'user': user, 'secret': secret, 'state': state, 'gateway': gateway, 'peer': '', 'tab': 'chat', 'expires': time.time() + 3600, 'security_alerts': SecurityAlerts()}
                     sessions[sid] = opened
@@ -594,7 +595,7 @@ def main():
                             unread = item['gateway'].pending_counts()
                         except urllib.error.URLError:
                             unread = {}
-                        response = json.dumps({'contacts': item['gateway'].contacts(), 'history': visible_history(state['history'], attachments), 'unread': unread, 'alert': current_alert['text'] if current_alert else '', 'alert_id': current_alert['id'] if current_alert else '', 'alert_revision': alert_revision})
+                        response = json.dumps({'contacts': item['gateway'].contacts(), 'history': visible_history(state['history'], attachments), 'unread': unread, 'alert': current_alert['text'] if current_alert else '', 'alert_id': current_alert['id'] if current_alert else '', 'alert_revision': alert_revision, 'traffic': list(item['gateway'].traffic or [])})
                     except Exception:
                         response = json.dumps({'contacts': []})
                     return self.output(200, response, 'application/json; charset=utf-8')

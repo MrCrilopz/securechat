@@ -181,6 +181,8 @@ class ChatExtensionsTests(unittest.TestCase):
         self.assertIn('Enviar con acuerdo híbrido', page)
         groups = workspace_screen('csrf', 'alice', [{'name': 'bobby', 'online': True, 'verified': True}, {'name': 'carol', 'online': False}], [], '', '', 'groups', [], '')
         self.assertIn('Crear grupo y enviar', groups)
+        self.assertNotIn('no tiene un buzón de grupo', groups)
+        self.assertIn('un solo sobre', groups)
         self.assertIn('id="member-search"', groups)
         self.assertIn('data-names="bobby"', groups)
         self.assertNotIn('carol', groups)

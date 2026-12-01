@@ -118,6 +118,31 @@ if (interception) setInterval(async () => {
     }
   } catch (_) {}
 }, 2000);
+const labPane = document.getElementById('lab-steps');
+for (const form of document.querySelectorAll('form[data-lab]')) form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!labPane) return;
+  const body = new URLSearchParams(new FormData(form));
+  body.set('action', 'lab_' + form.dataset.lab);
+  labPane.textContent = 'Ejecutando la prueba…';
+  try {
+    const response = await fetch('/lab', {method: 'POST', headers: {'Accept': 'application/json'}, body});
+    const data = await response.json();
+    labPane.replaceChildren();
+    if (!response.ok) { labPane.textContent = data.error || 'No se pudo completar la prueba.'; return; }
+    const title = document.createElement('strong'); title.textContent = data.title;
+    labPane.append(title, document.createTextNode('\\n' + data.steps.join('\\n') + '\\n\\n' + (data.rejected ? 'RECHAZADO' : 'NO RECHAZADO — revisar el protocolo') + '\\n'));
+    for (const [label, value, other] of [['Antes: ', data.before, data.after], ['Después: ', data.after, data.before]]) {
+      labPane.append(document.createTextNode(label));
+      for (let i = 0; i < value.length; i++) {
+        const node = document.createElement(value.length === other.length && value[i] !== other[i] ? 'mark' : 'span');
+        node.textContent = value[i]; labPane.append(node);
+      }
+      labPane.append(document.createTextNode('\\n'));
+    }
+    labPane.append(document.createTextNode('Qué ocurrió: ' + data.explanation));
+  } catch (_) { labPane.textContent = 'No se pudo completar la prueba.'; }
+});
 """
 
 
@@ -197,7 +222,7 @@ def make_admin_handler(database, password):
             shown = json.dumps(first['envelope'], ensure_ascii=True, indent=2).replace('<', '\\u003c') if first else 'No hay mensajes pendientes.'
             shown_id = e(first['id']) if first else ''
             feedback = f'<div class="notice" role="status">{render_result(result)}</div>' if result else ''
-            forms = ''.join(f'''<form method="post"><input type="hidden" name="csrf" value="{e(csrf)}"><label class="field">Mensaje de ejemplo</label><input name="demo_text" value="Mensaje de prueba" maxlength="500"><button class="secondary" name="action" value="lab_{name}">{label}</button></form>''' for name, label in [('prekey','Sustituir preclave'),('tamper','Modificar mensaje'),('replay','Repetir mensaje')])
+            forms = ''.join(f'''<form method="post" data-lab="{name}"><input type="hidden" name="csrf" value="{e(csrf)}"><label class="field">Mensaje de ejemplo</label><input name="demo_text" value="Mensaje de prueba" maxlength="500"><button class="secondary" name="action" value="lab_{name}">{label}</button></form>''' for name, label in [('prekey','Sustituir preclave'),('tamper','Modificar mensaje'),('replay','Repetir mensaje')])
             if lab_name in LAB_STEPS and lab_text:
                 title, steps = LAB_STEPS[lab_name]
                 lab_html = f'<strong>{e(title)}</strong>\n{e(steps)}\n\n{render_result(lab_text)}'
@@ -224,15 +249,27 @@ def make_admin_handler(database, password):
             if self.path != '/': return self.output('Solicitud inválida', 400)
             return self.output(self.panel() if self.authorized() else self.login())
         def do_POST(self):
-            if not self.safe_host() or self.path != '/' or self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}':
-                return self.output('Solicitud inválida', 403)
+            lab = self.path == '/lab'
+            def refuse(status, text='Solicitud inválida'):
+                if lab: return self.output(json.dumps({'error': text}, ensure_ascii=False), status, content_type='application/json; charset=utf-8')
+                return self.output(text, status)
+            if not self.safe_host() or self.path not in ('/', '/lab') or self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}':
+                return refuse(403)
             try:
                 size = int(self.headers.get('Content-Length', '0'))
                 if not 0 < size <= 8192: raise ValueError('size')
                 data = parse_qs(self.rfile.read(size).decode('utf-8'), keep_blank_values=True, max_num_fields=10)
                 fields = {key: values[0] for key, values in data.items()}
-                if not secrets.compare_digest(fields.get('csrf', ''), csrf): return self.output('Solicitud inválida', 403)
+                if not secrets.compare_digest(fields.get('csrf', ''), csrf): return refuse(403)
                 action = fields.get('action', '')
+                if lab:
+                    if not self.authorized(): return refuse(403, 'Inicia sesión para continuar.')
+                    scenario = action[4:] if action.startswith('lab_') else ''
+                    if scenario not in LAB_STEPS: return refuse(400, 'Escenario desconocido.')
+                    outcome = run_scenario(crypto, scenario, fields.get('demo_text', 'Mensaje de prueba'))
+                    title, steps = LAB_STEPS[scenario]
+                    result = {'scenario': scenario, 'title': title, 'steps': steps.split('\n'), **outcome}
+                    return self.output(json.dumps(result, ensure_ascii=False), content_type='application/json; charset=utf-8')
                 if action == 'login':
                     if not hmac.compare_digest(fields.get('password', '').encode('utf-8'), password_bytes):
                         return self.output(self.login('Contraseña incorrecta.'))
@@ -268,7 +305,7 @@ def make_admin_handler(database, password):
                     return self.output(self.panel(lab_name=scenario, lab_text=describe_attack(scenario, outcome)))
                 return self.output('Solicitud inválida', 400)
             except Exception:
-                return self.output('No se pudo completar la solicitud.', 400)
+                return refuse(400, 'No se pudo completar la solicitud.')
     return AdminHandler
 
 

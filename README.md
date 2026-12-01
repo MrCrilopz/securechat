@@ -103,7 +103,9 @@ La implementación criptográfica está dividida en `securechat/infrastructure`:
 
 ### Intercepción de un mensaje real
 
-El panel del operador muestra cada mensaje pendiente con su emisor y su destinatario. **Interceptar este mensaje** altera solo una copia de ese mensaje cuando la otra persona abre la conversación. El original se conserva y se entrega después. La activación caduca a los dos minutos. Mientras el destinatario está en otra conversación, el mensaje sigue pendiente y el número de mensajes sin leer aparece junto al contacto.
+El panel del operador muestra cada mensaje pendiente con su emisor y su destinatario. Al hacer clic en su tarjeta, se altera solo una copia de ese mensaje cuando la otra persona abre la conversación. El original se conserva y se entrega después. La activación caduca a los dos minutos. Mientras el destinatario está en otra conversación, el mensaje sigue pendiente y el número de mensajes sin leer aparece junto al contacto.
+
+Con F12 se ven en el panel las solicitudes `queue`, `interception` y `lab`. En el chat, cada consulta automática trae `traffic`, una copia exacta de las últimas solicitudes de mensajes entre ese cliente y el servidor, sin contraseña ni token. El recorrido está en `GUIA_DE_DEMOSTRACION.md`.
 
 
 ### Compatibilidad de mensajes anteriores
